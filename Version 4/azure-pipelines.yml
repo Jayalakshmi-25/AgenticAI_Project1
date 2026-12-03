@@ -1,0 +1,116 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - Version 4/*
+      - Version 4/**
+
+pool:
+  vmImage: ubuntu-latest
+
+parameters:
+  - name: deploy
+    displayName: Publish image and deploy to Azure environments
+    type: boolean
+    default: false
+
+variables:
+  imageRepository: retail-support-api
+  # Define these variables in the Azure DevOps pipeline before enabling deployment.
+  containerRegistry: ''
+  containerRegistryServiceConnection: ''
+  azureSubscriptionDev: ''
+  azureSubscriptionQa: ''
+  azureSubscriptionProduction: ''
+  webAppNameDev: ''
+  webAppNameQa: ''
+  webAppNameProduction: ''
+
+stages:
+  - stage: Validate
+    displayName: Test and build container
+    jobs:
+      - job: Backend
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.11'
+          - script: |
+              python -m pip install --upgrade pip
+              python -m pip install -r "Version 4/backend/requirements.txt"
+              python -m unittest discover -s "Version 4/backend/tests" -v
+            displayName: Install dependencies and run backend tests
+          - script: |
+              docker build -f "Version 4/backend/Dockerfile" \
+                -t retail-support-api:$(Build.BuildId) "Version 4/backend"
+            displayName: Build backend image
+
+  - stage: Publish
+    displayName: Publish container image
+    dependsOn: Validate
+    condition: and(succeeded(), eq(${{ parameters.deploy }}, true))
+    jobs:
+      - job: Push
+        steps:
+          - task: Docker@2
+            displayName: Build and push API image
+            inputs:
+              command: buildAndPush
+              containerRegistry: $(containerRegistryServiceConnection)
+              repository: $(imageRepository)
+              Dockerfile: Version 4/backend/Dockerfile
+              buildContext: Version 4/backend
+              tags: $(Build.BuildId)
+
+  - stage: Deploy_Dev
+    displayName: Deploy development
+    dependsOn: Publish
+    condition: and(succeeded(), eq(${{ parameters.deploy }}, true))
+    jobs:
+      - deployment: Dev
+        environment: dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureWebAppContainer@1
+                  inputs:
+                    azureSubscription: $(azureSubscriptionDev)
+                    appName: $(webAppNameDev)
+                    containers: $(containerRegistry)/$(imageRepository):$(Build.BuildId)
+
+  - stage: Deploy_QA
+    displayName: Deploy QA
+    dependsOn: Deploy_Dev
+    condition: and(succeeded(), eq(${{ parameters.deploy }}, true))
+    jobs:
+      - deployment: QA
+        environment: qa
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureWebAppContainer@1
+                  inputs:
+                    azureSubscription: $(azureSubscriptionQa)
+                    appName: $(webAppNameQa)
+                    containers: $(containerRegistry)/$(imageRepository):$(Build.BuildId)
+
+  - stage: Deploy_Production
+    displayName: Deploy production
+    dependsOn: Deploy_QA
+    condition: and(succeeded(), eq(${{ parameters.deploy }}, true))
+    jobs:
+      - deployment: Production
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureWebAppContainer@1
+                  inputs:
+                    azureSubscription: $(azureSubscriptionProduction)
+                    appName: $(webAppNameProduction)
+                    containers: $(containerRegistry)/$(imageRepository):$(Build.BuildId)
